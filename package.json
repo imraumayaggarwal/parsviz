@@ -1,0 +1,17 @@
+{
+  "name": "parsviz",
+  "version": "1.0.0",
+  "description": "Grammar Parsing Visualizer — CD-VI-T232",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node server/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^4.22.1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}

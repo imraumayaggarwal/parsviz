@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>PARSVIZ — Parsing Visualizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Syne:wght@400;600;800&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="css/theme.css"/>
+  <link rel="stylesheet" href="css/style.css"/>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- THEME SWITCHER -->
+    <div class="theme-switcher">
+      <button class="theme-btn" id="theme-toggle" title="Toggle Theme">
+        <span class="theme-icon">🌙</span>
+      </button>
+    </div>
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <div class="logo">
+        <span class="logo-main">PARS</span><span class="logo-accent">VIZ</span>
+        <span class="logo-sub">Parsing Visualizer</span>
+      </div>
+
+      <div class="input-section">
+        <label class="section-label">Grammar Input</label>
+        <div class="grammar-hint">One rule per line. Use <code>-></code> and <code>|</code></div>
+        <textarea id="grammar-input" class="grammar-textarea" spellcheck="false" placeholder="E -> E + T | T
+T -> T * F | F
+F -> ( E ) | id"></textarea>
+        <div id="grammar-error" class="grammar-error hidden"></div>
+      </div>
+
+      <div class="input-section">
+        <label class="section-label">Input String</label>
+        <input type="text" id="input-string" class="string-input" placeholder="id + id * id"/>
+      </div>
+
+      <div class="input-section">
+        <label class="section-label">Parser</label>
+        <div class="parser-selector">
+          <button class="parser-btn active" data-parser="ll1">LL(1)</button>
+          <button class="parser-btn" data-parser="lr0">LR(0)</button>
+          <button class="parser-btn" data-parser="slr1">SLR(1)</button>
+          <button class="parser-btn" data-parser="lalr1">LALR(1)</button>
+        </div>
+      </div>
+
+      <button id="run-btn" class="run-btn">
+        <span class="run-icon">▶</span> Visualize
+      </button>
+
+      <div class="examples-section">
+        <label class="section-label">Load Example</label>
+        <div class="example-list">
+          <button class="example-btn" data-example="arithmetic">Arithmetic</button>
+          <button class="example-btn" data-example="simple">Simple LL(1)</button>
+          <button class="example-btn" data-example="dangling">Dangling Else</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+      <div class="tabs">
+        <button class="tab active" data-tab="first-follow">FIRST / FOLLOW</button>
+        <button class="tab" data-tab="parse-table">Parse Table</button>
+        <button class="tab" data-tab="dfa">DFA</button>
+        <button class="tab" data-tab="parse-tree">Parse Tree</button>
+        <button class="tab" data-tab="steps">Step Trace</button>
+      </div>
+
+      <div class="tab-content">
+
+        <!-- FIRST / FOLLOW -->
+        <div id="tab-first-follow" class="tab-panel active">
+          <div class="panel-header">
+            <h2>FIRST &amp; FOLLOW Sets</h2>
+            <p class="panel-desc">Computed from your grammar. These drive parsing table construction.</p>
+          </div>
+          <div id="ff-output" class="ff-grid empty-state">
+            <div class="empty-icon">∅</div>
+            <div class="empty-text">Enter a grammar and click Visualize</div>
+          </div>
+        </div>
+
+        <!-- PARSE TABLE -->
+        <div id="tab-parse-table" class="tab-panel">
+          <div class="panel-header">
+            <h2>Parsing Table</h2>
+            <p class="panel-desc">Action / GOTO table generated for the selected parser.</p>
+          </div>
+          <div id="conflict-banner" class="conflict-banner hidden"></div>
+          <div id="table-output" class="table-scroll empty-state">
+            <div class="empty-icon">⊡</div>
+            <div class="empty-text">Run the visualizer to see the table</div>
+          </div>
+        </div>
+
+        <!-- DFA -->
+        <div id="tab-dfa" class="tab-panel">
+          <div class="panel-header">
+            <h2>DFA of LR Items</h2>
+            <p class="panel-desc">States and transitions for LR-based parsers.</p>
+          </div>
+          <div id="dfa-output" class="dfa-container empty-state">
+            <div class="empty-icon">◎</div>
+            <div class="empty-text">Available for LR(0), SLR(1), LALR(1)</div>
+          </div>
+        </div>
+
+        <!-- PARSE TREE -->
+        <div id="tab-parse-tree" class="tab-panel">
+          <div class="panel-header">
+            <h2>Parse Tree</h2>
+            <p class="panel-desc">Derivation tree for the input string.</p>
+          </div>
+          <div id="tree-output" class="tree-container empty-state">
+            <div class="empty-icon">⋮</div>
+            <div class="empty-text">Provide an input string and run</div>
+          </div>
+        </div>
+
+        <!-- STEP TRACE -->
+        <div id="tab-steps" class="tab-panel">
+          <div class="panel-header">
+            <h2>Step-by-Step Trace</h2>
+            <p class="panel-desc">Watch the parser process your input token by token.</p>
+          </div>
+          <div class="step-controls">
+            <button id="step-first" class="step-btn" title="First">⏮</button>
+            <button id="step-prev"  class="step-btn" title="Previous">◀</button>
+            <span id="step-counter" class="step-counter">—</span>
+            <button id="step-next"  class="step-btn" title="Next">▶</button>
+            <button id="step-last"  class="step-btn" title="Last">⏭</button>
+          </div>
+          <div id="steps-output" class="steps-table-wrap empty-state">
+            <div class="empty-icon">≡</div>
+            <div class="empty-text">Run the visualizer to trace parsing</div>
+          </div>
+        </div>
+
+      </div><!-- /tab-content -->
+    </main>
+  </div><!-- /app-shell -->
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+  <script src="js/grammar.js"></script>
+  <script src="js/parsers/ll1.js"></script>
+  <script src="js/parsers/lr0.js"></script>
+  <script src="js/parsers/slr1.js"></script>
+  <script src="js/parsers/lalr1.js"></script>
+  <script src="js/visualizer.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
