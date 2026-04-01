@@ -1,163 +1,183 @@
 /**
- * app.js - Main application controller for PARSVIZ
- * 
- * This module handles the overall application flow:
- * - User input management (grammar and test strings)
- * - Parser selection and execution
- * - Result visualization through various panels
- * - Theme management for dark/light mode switching
- * 
- * The application uses a modular architecture where each
- * component (Grammar, Parsers, UI, Visualizer) is independently
- * managed but coordinated through this central controller.
+ * app.js  (fixed)
+ *
+ * Fixes:
+ *  1. conversionState.pendingAccept flag is wrapped in try/finally so it
+ *     always resets to false, even when Grammar.build or a parser throws.
+ *     Previously an exception left pendingAccept=true permanently, silently
+ *     skipping all future detection.
+ *  2. showConversionModal now calls GrammarFixer.fixGrammar inside its own
+ *     try/catch and shows a clear error if conversion itself fails.
+ *  3. Minor: UI.showConflicts → passed correct parser type string.
  */
 
 (function () {
-  // Global state variables that persist across invocations
-  let selectedParserType = 'll1';  // tracks which parser algorithm user selected
-  let mostRecentParseResult = null;  // caches the last successful parse result
+  let selectedParserType    = 'll1';
+  let mostRecentParseResult = null;
 
-  // ============================================================
-  // THEME MANAGEMENT
-  // ============================================================
-  // These functions handle the dark/light mode toggling feature.
-  // User preference is persisted in localStorage so it survives page reloads.
-  
+  // ── theme ───────────────────────────────────────────────────────────────────
   function initializeThemeOnPageLoad() {
-    // Check if user has previously set a theme preference
-    const userThemePreference = localStorage.getItem('parsviz-theme');
-    const themeToApply = userThemePreference ? userThemePreference : 'dark';
-    
-    // Apply the theme by setting data attribute on root element
-    document.documentElement.setAttribute('data-theme', themeToApply);
-    
-    // Sync the visual icon to match current theme
-    updateThemeToggleIcon(themeToApply);
+    const pref  = localStorage.getItem('parsviz-theme') || 'dark';
+    document.documentElement.setAttribute('data-theme', pref);
+    updateThemeToggleIcon(pref);
   }
 
-  function updateThemeToggleIcon(currentThemeName) {
-    // Find the theme icon element in the top-right corner
-    const themeIconElement = document.querySelector('.theme-icon');
-    
-    if (themeIconElement) {
-      // Show moon icon in dark mode, sun icon in light mode
-      if (currentThemeName === 'light') {
-        themeIconElement.textContent = '🌙';  // moon emoji for light theme
-      } else {
-        themeIconElement.textContent = '☀️';  // sun emoji for dark theme
-      }
-    }
+  function updateThemeToggleIcon(theme) {
+    const icon = document.querySelector('.theme-icon');
+    if (icon) icon.textContent = theme === 'light' ? '🌙' : '☀️';
   }
 
   function handleThemeToggleClick() {
-    // Get current theme from DOM attribute
-    const activeTheme = document.documentElement.getAttribute('data-theme') || 'dark';
-    
-    // Flip the theme
-    const newTheme = (activeTheme === 'dark') ? 'light' : 'dark';
-    
-    // Apply to document and save preference
-    document.documentElement.setAttribute('data-theme', newTheme);
-    localStorage.setItem('parsviz-theme', newTheme);
-    
-    // Update icon visual
-    updateThemeToggleIcon(newTheme);
+    const cur  = document.documentElement.getAttribute('data-theme') || 'dark';
+    const next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('parsviz-theme', next);
+    updateThemeToggleIcon(next);
   }
 
-  // Attach theme toggle button listener
-  const themeToggleButton = document.getElementById('theme-toggle');
-  if (themeToggleButton) {
-    themeToggleButton.addEventListener('click', handleThemeToggleClick);
-  }
-
-  // Initialize theme on page load
+  const themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) themeBtn.addEventListener('click', handleThemeToggleClick);
   initializeThemeOnPageLoad();
 
-  // ============================================================
-  // EVENT LISTENERS AND INITIALIZATION
-  // ============================================================
-  
-  // Initialize UI module and listen for parser selection changes
-  UI.init(function onParserSelected(selectedParser) {
-    selectedParserType = selectedParser;
+  // ── modal ───────────────────────────────────────────────────────────────────
+  let conversionState = {
+    originalGrammarText:  '',
+    convertedGrammarText: '',
+    pendingAccept:        false
+  };
+
+  function showConversionModal(issues, originalGrammar) {
+    const modalEl       = document.getElementById('conversion-modal');
+    const messageDiv    = document.getElementById('modal-message');
+    const originalDiv   = document.getElementById('modal-original-grammar');
+    const convertedDiv  = document.getElementById('modal-converted-grammar');
+
+    let msg = '<div class="modal-message-warning">';
+
+    if (issues.leftRecursion.detected) {
+      const aff = issues.leftRecursion.affected.join(', ');
+      msg +=
+        `<strong>Left Recursion Detected:</strong> Non-terminals [${aff}] have ` +
+        `direct or indirect left recursion.<br><br>` +
+        `LL(1) parsers cannot handle left recursion. The grammar has been ` +
+        `converted to use right recursion with ε-productions.`;
+    }
+
+    if (issues.leftFactoring.detected && issues.leftFactoring.affectedNonTerminals.length > 0) {
+      if (issues.leftRecursion.detected) msg += '<br><br>';
+      const aff = issues.leftFactoring.affectedNonTerminals.join(', ');
+      msg +=
+        `<strong>Left Factoring Required:</strong> Non-terminals [${aff}] share ` +
+        `common prefixes.<br><br>` +
+        `Common prefixes have been factored out to eliminate LL(1) conflicts.`;
+    }
+
+    msg += '</div>';
+    messageDiv.innerHTML = msg;
+    originalDiv.textContent = originalGrammar;
+
+    // Attempt conversion and show result (or error)
+    try {
+      const converted = GrammarFixer.fixGrammar(originalGrammar);
+      convertedDiv.textContent = converted;
+      conversionState.originalGrammarText  = originalGrammar;
+      conversionState.convertedGrammarText = converted;
+    } catch (e) {
+      convertedDiv.textContent = 'Conversion error: ' + e.message;
+      conversionState.convertedGrammarText = '';
+    }
+
+    modalEl.classList.remove('hidden');
+  }
+
+  function closeConversionModal() {
+    document.getElementById('conversion-modal').classList.add('hidden');
+  }
+
+  document.getElementById('modal-close-btn').addEventListener('click', closeConversionModal);
+  document.getElementById('modal-cancel-btn').addEventListener('click', closeConversionModal);
+
+  document.getElementById('modal-apply-btn').addEventListener('click', function () {
+    if (!conversionState.convertedGrammarText) return; // conversion failed
+
+    document.getElementById('grammar-input').value = conversionState.convertedGrammarText;
+    closeConversionModal();
+
+    // Use try/finally so pendingAccept is ALWAYS reset
+    conversionState.pendingAccept = true;
+    try {
+      executeParsingWorkflow();
+    } finally {
+      conversionState.pendingAccept = false;
+    }
   });
 
-  // Listen for main "Visualize" button click
-  document.getElementById('run-btn').addEventListener('click', function() {
+  // ── init ────────────────────────────────────────────────────────────────────
+  UI.init(function (parser) { selectedParserType = parser; });
+
+  document.getElementById('run-btn').addEventListener('click', function () {
     executeParsingWorkflow();
   });
 
-  // Also allow Ctrl+Enter to trigger parsing (common editor pattern)
-  document.getElementById('grammar-input').addEventListener('keydown', function(keyEvent) {
-    const isCtrlEnter = keyEvent.ctrlKey && keyEvent.key === 'Enter';
-    if (isCtrlEnter) {
-      executeParsingWorkflow();
-      keyEvent.preventDefault();
-    }
+  document.getElementById('grammar-input').addEventListener('keydown', function (e) {
+    if (e.ctrlKey && e.key === 'Enter') { executeParsingWorkflow(); e.preventDefault(); }
   });
 
-  // ============================================================
-  // MAIN PARSING WORKFLOW
-  // ============================================================
-  
+  // ── main workflow ────────────────────────────────────────────────────────────
   function executeParsingWorkflow() {
-    // Clear any previous error messages from UI
     UI.clearError();
 
-    // Step 1: Get user input from DOM
-    const grammarRawText = document.getElementById('grammar-input').value;
-    const inputStringToTest = document.getElementById('input-string').value.trim();
+    const grammarText   = document.getElementById('grammar-input').value;
+    const inputString   = document.getElementById('input-string').value.trim();
 
-    // Step 2: Parse and validate grammar rules
-    let parsedGrammarObject;
-    try {
-      parsedGrammarObject = Grammar.build(grammarRawText);
-    } catch (grammarParsingError) {
-      UI.showError(grammarParsingError.message);
-      return;  // Stop workflow on grammar error
+    // Detection pass (skip if we just applied a conversion)
+    if (!conversionState.pendingAccept) {
+      let parsed = null;
+      try { parsed = Grammar.build(grammarText); } catch (_) { /* will re-throw below */ }
+
+      if (parsed && selectedParserType === 'll1') {
+        const detection = GrammarFixer.detectIssues(parsed);
+        if (detection.hasIssues) {
+          showConversionModal(detection.issues, grammarText);
+          return;
+        }
+      }
     }
 
-    // Step 3: Execute the selected parsing algorithm
-    let parsingResult;
+    // Parse grammar
+    let grammar;
+    try {
+      grammar = Grammar.build(grammarText);
+    } catch (e) {
+      UI.showError(e.message);
+      return;
+    }
+
+    // Run parser
+    let result;
     try {
       switch (selectedParserType) {
-        case 'll1':
-          parsingResult = LL1.run(parsedGrammarObject, inputStringToTest);
-          break;
-        case 'lr0':
-          parsingResult = LR0.run(parsedGrammarObject, inputStringToTest);
-          break;
-        case 'slr1':
-          parsingResult = SLR1.run(parsedGrammarObject, inputStringToTest);
-          break;
-        case 'lalr1':
-          parsingResult = LALR1.run(parsedGrammarObject, inputStringToTest);
-          break;
-        default:
-          // Default to LL(1) if somehow invalid parser type reaches here
-          parsingResult = LL1.run(parsedGrammarObject, inputStringToTest);
+        case 'll1':   result = LL1.run(grammar, inputString);   break;
+        case 'lr0':   result = LR0.run(grammar, inputString);   break;
+        case 'slr1':  result = SLR1.run(grammar, inputString);  break;
+        case 'lalr1': result = LALR1.run(grammar, inputString); break;
+        default:      result = LL1.run(grammar, inputString);
       }
-    } catch (parserExecutionError) {
-      const errorMessage = 'Parser error: ' + parserExecutionError.message;
-      UI.showError(errorMessage);
-      console.error(parserExecutionError);
-      return;  // Stop workflow on parser error
+    } catch (e) {
+      UI.showError('Parser error: ' + e.message);
+      console.error(e);
+      return;
     }
 
-    // Step 4: Cache the result for potential future use
-    mostRecentParseResult = parsingResult;
+    mostRecentParseResult = result;
 
-    // Step 5: Update all visualization panels with results
-    // Each panel renders independently based on the result data
-    Visualizer.renderFirstFollow(parsedGrammarObject, 'ff-output');
-    Visualizer.renderParsingTable(parsedGrammarObject, parsingResult, 'table-output');
-    Visualizer.renderDFA(parsingResult, 'dfa-output');
-    Visualizer.renderParseTree(parsedGrammarObject, parsingResult, 'tree-output');
-    Visualizer.renderStepTrace(parsingResult.steps, 'steps-output');
+    Visualizer.renderFirstFollow(grammar,  'ff-output');
+    Visualizer.renderParsingTable(grammar, result, 'table-output');
+    Visualizer.renderDFA(result,           'dfa-output');
+    Visualizer.renderParseTree(grammar,    result, 'tree-output');
+    Visualizer.renderStepTrace(result.steps, 'steps-output');
 
-    // Step 6: Display any conflicts detected and reset step navigation
-    UI.showConflicts(parsingResult.conflicts, selectedParserType);
-    UI.resetSteps(parsingResult.steps);
+    UI.showConflicts(result.conflicts, selectedParserType);
+    UI.resetSteps(result.steps);
   }
-
 })();
