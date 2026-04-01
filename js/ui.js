@@ -214,7 +214,12 @@ const UI = (() => {
    */
   const PREDEFINED_EXAMPLES = {
     arithmetic: {
-      name: 'Basic Arithmetic',
+      name: 'Basic Arithmetic (LL(1))',
+      grammar: `E -> T E'\nE' -> + T E' | ε\nT -> F T'\nT' -> * F T' | ε\nF -> ( E ) | id`,
+      input: 'id + id * id'
+    },
+    arithmetic_slr: {
+      name: 'Basic Arithmetic (LR)',
       grammar: `E -> E + T | T\nT -> T * F | F\nF -> ( E ) | id`,
       input: 'id + id * id'
     },
