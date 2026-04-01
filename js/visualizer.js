@@ -1,307 +1,200 @@
 /**
- * visualizer.js - Grammar Analysis Visualization System
- * 
- * This module handles the rendering of all diagnostic output:
- * - FIRST and FOLLOW set visualizations (cards showing computed sets)
- * - Parsing tables (both LL(1) and LR family parsers)
- * - Deterministic Finite Automaton (DFA) graphs with D3.js
- * - Parse tree display (placeholder for future implementation)
- * - Step-by-step trace table showing parser execution
- * 
- * Requires D3 v7 library loaded before this script (via CDN in index.html)
- * to support interactive graph visualization.
- * 
- * Architecture: Each render function takes a grammar/result + container ID
- * and is responsible for DOM manipulation within that container.
+ * visualizer.js  (fixed)
+ *
+ * Fixes:
+ *  1. renderDFA — SVG width was read from rightPanel.clientWidth which is 0
+ *     when the DFA tab is not visible.  Now uses a fixed design width (860)
+ *     and sets the svg viewBox so it scales correctly regardless of when
+ *     the tab is first shown.
+ *  2. Arrow endpoints — edges were drawn centre-to-centre so arrowheads
+ *     were hidden under node circles.  Endpoints are now offset to the
+ *     circle perimeter along the direction of travel.
+ *  3. Self-loop geometry corrected (was using raw center coords as endpoints).
+ *  4. State itemset panel — background colour now uses CSS variable so it
+ *     works in both light and dark themes.
  */
 
 const Visualizer = (() => {
 
-  /**
-   * Display FIRST and FOLLOW sets for all non-terminals.
-   * Each non-terminal gets a card showing both sets side-by-side.
-   * 
-   * FIRST(A) = set of terminals that can appear first in strings from A
-   * FOLLOW(A) = set of terminals that can appear after A in valid parses
-   * 
-   * These are fundamental for parser construction.
-   */
+  // ── FIRST / FOLLOW ──────────────────────────────────────────────────────────
   function renderFirstFollow(grammarObject, containerElementId) {
-    // Get the container element and clear it
-    const containerElement = document.getElementById(containerElementId);
-    containerElement.className = 'ff-grid';
-    containerElement.innerHTML = '';  // Wipe any previous content
+    const el = document.getElementById(containerElementId);
+    el.className = 'ff-grid';
+    el.innerHTML = '';
 
-    // Iterate through all non-terminals in the grammar
-    for (const nonTerminalSymbol of grammarObject.nonTerminals) {
-      // Skip augmented non-terminals (marked with apostrophe)
-      // These are used internally by LR parsers but shouldn't display
-      if (nonTerminalSymbol.endsWith("'")) {
-        continue;
-      }
+    for (const nt of grammarObject.nonTerminals) {
+      // Only skip the LR augmented start symbol (e.g. "E'" from "E'" -> E).
+      // LL(1) helper NTs like E' and T' must be shown — they are real grammar symbols.
+      // We detect the augmented start by checking it has exactly one production
+      // whose RHS is the original start symbol. Since renderFirstFollow only runs
+      // for LL(1) (LR renderers have their own path), no skipping is needed here.
+      // DO NOT skip any NT here.
 
-      // Get the computed FIRST and FOLLOW sets for this non-terminal
-      // Convert Sets to sorted arrays for consistent display
-      const firstSetOfNT = [...(grammarObject.firstSets[nonTerminalSymbol] || [])].sort();
-      const followSetOfNT = [...(grammarObject.followSets[nonTerminalSymbol] || [])].sort();
+      const firstArr  = [...(grammarObject.firstSets[nt]  || [])].sort();
+      const followArr = [...(grammarObject.followSets[nt] || [])].sort();
 
-      // Create a card DOM element for this non-terminal
-      const cardElement = document.createElement('div');
-      cardElement.className = 'ff-card';
-      
-      // Build the card's HTML content
-      // Show non-terminal name, then FIRST tokens, then FOLLOW tokens
-      const emptySetDisplayText = '<span class="ff-token" style="opacity:.4">∅</span>';
-      const firstTokensHTML = firstSetOfNT
-        .map(token => `<span class="ff-token">${token}</span>`)
-        .join('');
-      const followTokensHTML = followSetOfNT
-        .map(token => `<span class="ff-token follow">${token}</span>`)
-        .join('');
-      
-      cardElement.innerHTML = `
-        <div class="ff-card-nt">${nonTerminalSymbol}</div>
+      const card = document.createElement('div');
+      card.className = 'ff-card';
+
+      const empty = '<span class="ff-token" style="opacity:.4">∅</span>';
+      const firstHTML  = firstArr.map(t  => `<span class="ff-token">${t}</span>`).join('') || empty;
+      const followHTML = followArr.map(t => `<span class="ff-token follow">${t}</span>`).join('') || empty;
+
+      card.innerHTML = `
+        <div class="ff-card-nt">${nt}</div>
         <div class="ff-row">
           <div class="ff-label">FIRST</div>
-          <div class="ff-tokens">${firstTokensHTML || emptySetDisplayText}</div>
+          <div class="ff-tokens">${firstHTML}</div>
         </div>
         <div class="ff-row" style="margin-top:8px">
           <div class="ff-label">FOLLOW</div>
-          <div class="ff-tokens">${followTokensHTML || emptySetDisplayText}</div>
+          <div class="ff-tokens">${followHTML}</div>
         </div>`;
-      
-      // Add the card to the container
-      containerElement.appendChild(cardElement);
+
+      el.appendChild(card);
     }
   }
 
-  /**
-   * Dispatch to appropriate table renderer based on parser type.
-   * LL(1) parsers have a different table structure than LR family parsers,
-   * so we need to render them differently.
-   */
+  // ── PARSING TABLE ───────────────────────────────────────────────────────────
   function renderParsingTable(grammarObject, parsingResult, containerElementId) {
-    // Get container and set up for rendering
-    const containerElement = document.getElementById(containerElementId);
-    containerElement.className = 'table-scroll';
-    containerElement.innerHTML = '';  // Clear previous render
+    const el = document.getElementById(containerElementId);
+    el.className = 'table-scroll';
+    el.innerHTML = '';
 
-    // Check parser type and delegate to appropriate renderer
-    const parserAlgorithmType = parsingResult.type;
-
-    if (parserAlgorithmType === 'll1') {
-      // LL(1) uses predictive parsing table
-      renderLL1ParsingTable(grammarObject, parsingResult, containerElement);
+    if (parsingResult.type === 'll1') {
+      renderLL1ParsingTable(grammarObject, parsingResult, el);
     } else {
-      // LR family (LR0, SLR1, LALR1) uses action/goto table structure
-      renderLRParsingTable(grammarObject, parsingResult, containerElement);
+      renderLRParsingTable(grammarObject, parsingResult, el);
     }
   }
 
-  /**
-   * Render LL(1) parsing table.
-   * 
-   * LL(1) table is indexed by [NonTerminal][Terminal] and contains
-   * the production rule to apply. Multiple entries = conflicts.
-   * 
-   * Structure:
-   * - Rows: non-terminals from grammar
-   * - Columns: terminals + end-marker ($)
-   * - Cells: production rules (lhs → rhs)
-   */
-  function renderLL1ParsingTable(grammarObject, parsingResult, containerElement) {
-    const { table: ll1PredictionTable } = parsingResult;
-    const { nonTerminals, terminals, productions } = grammarObject;
-    const columnHeaders = [...terminals, '$'];  // Columns are all terminals plus end marker
+  function renderLL1ParsingTable(grammar, result, container) {
+    const { table } = result;
+    const { nonTerminals, terminals, productions } = grammar;
+    const cols = [...terminals, '$'];
 
-    // Create and configure table element
-    const tableElement = document.createElement('table');
-    tableElement.className = 'parse-table';
+    const tbl  = document.createElement('table');
+    tbl.className = 'parse-table';
 
-    // === BUILD TABLE HEADER ===
-    const tableHead = tableElement.createTHead();
-    const headerRow = tableHead.insertRow();
-    
-    // Top-left corner cell (shows this is NT vs T table)
-    headerRow.insertCell().innerHTML = '<th>NT \\ T</th>';
-    
-    // Terminal column headers
-    for (const terminalSymbol of columnHeaders) {
-      const headerCell = document.createElement('th');
-      headerCell.textContent = terminalSymbol;
-      headerRow.appendChild(headerCell);
+    const thead = tbl.createTHead();
+    const hr    = thead.insertRow();
+    hr.insertCell().innerHTML = '<th>NT \\ T</th>';
+    for (const t of cols) {
+      const th = document.createElement('th');
+      th.textContent = t;
+      hr.appendChild(th);
     }
 
-    // === BUILD TABLE BODY ===
-    const tableBody = tableElement.createTBody();
-    
-    for (const nonTerminalSymbol of nonTerminals) {
-      // Skip augmented non-terminals
-      if (nonTerminalSymbol.endsWith("'")) continue;
+    const tbody = tbl.createTBody();
+    for (const nt of nonTerminals) {
+      // No filtering here — E', T', S'' etc. are valid LL(1) non-terminals
+      // produced by left-recursion elimination. Only LR augmented symbols
+      // (handled in renderLRParsingTable) should ever be filtered.
+      const row = tbody.insertRow();
 
-      // Create row for this non-terminal
-      const rowElement = tableBody.insertRow();
-      
-      // Row label (non-terminal name)
-      const labelCell = rowElement.insertCell();
-      labelCell.className = 'row-label';
-      labelCell.textContent = nonTerminalSymbol;
+      const lbl = row.insertCell();
+      lbl.className = 'row-label';
+      lbl.textContent = nt;
 
-      // Data cells (one per terminal)
-      for (const terminalSymbol of columnHeaders) {
-        const tableCell = rowElement.insertCell();
-        
-        // Look up parsing action for this [NT, T] pair
-        const tableEntry = ll1PredictionTable[nonTerminalSymbol] && 
-                          ll1PredictionTable[nonTerminalSymbol][terminalSymbol];
-        
-        if (tableEntry === undefined) {
-          // Empty cell means error (no matching production)
-          tableCell.textContent = '';
+      for (const t of cols) {
+        const cell  = row.insertCell();
+        const entry = table[nt] && table[nt][t];
+
+        if (entry === undefined) {
+          cell.textContent = '';
         } else {
-          // Get the production index and format the display
-          const productionIndex = Array.isArray(tableEntry) ? tableEntry[0] : tableEntry;
-          const productionRule = productions[productionIndex];
-          const productionText = `${productionRule.lhs} → ${productionRule.rhs.join(' ')}`;
-          
-          // Check for conflicts (multiple productions possible)
-          if (Array.isArray(tableEntry)) {
-            // Conflict detected!
-            tableCell.textContent = productionText + ' ⚠';
-            tableCell.className = 'conflict';
+          const idx  = Array.isArray(entry) ? entry[0] : entry;
+          const prod = productions[idx];
+          const text = `${prod.lhs} → ${prod.rhs.join(' ')}`;
+          if (Array.isArray(entry)) {
+            cell.textContent = text + ' ⚠';
+            cell.className   = 'conflict';
           } else {
-            tableCell.textContent = productionText;
+            cell.textContent = text;
           }
         }
       }
     }
-    
-    containerElement.appendChild(tableElement);
+
+    container.appendChild(tbl);
   }
 
-  /**
-   * Render LR family parsing table (ACTION and GOTO tables).
-   * 
-   * LR parsers use state-based tables:
-   * - ACTION[state][symbol] = shift/reduce/accept action
-   * - GOTO[state][non-terminal] = next state number
-   * 
-   * This table is much larger than LL(1) but more powerful.
-   * Conflicts appear as multiple actions for the same cell.
-   */
-  function renderLRParsingTable(grammarObject, parsingResult, containerElement) {
-    // Extract table data from result
-    // augGrammar has the grammar plus augmentation (start' -> start $)
-    const { action: actionTable, gotoTable, augGrammar } = parsingResult;
-    const numberOfStates = actionTable.length;  // Number of DFA states
+  function renderLRParsingTable(grammar, result, container) {
+    const { action: actionTable, gotoTable, augGrammar } = result;
+    const nStates   = actionTable.length;
     const { terminals, nonTerminals } = augGrammar;
-    
-    // Columns: terminals (ACTION) and non-terminals (GOTO)
-    const actionTableColumns = [...terminals, '$'];  // $ is end-of-input marker
-    const gotoTableColumns = nonTerminals.filter(nt => !nt.endsWith("'"));  // Skip augmented
+    const actionCols = [...terminals, '$'];
+    // Only exclude the augmented start symbol (added by LR0.augment, always
+    // augGrammar.startSymbol). Never filter by name pattern — user grammars
+    // may have legitimate NTs like E', T', S''.
+    const augStartSymbol = augGrammar.startSymbol;
+    const gotoCols = nonTerminals.filter(nt => nt !== augStartSymbol);
 
-    // Create and configure table element
-    const tableElement = document.createElement('table');
-    tableElement.className = 'parse-table';
+    const tbl = document.createElement('table');
+    tbl.className = 'parse-table';
 
-    // === CREATE TABLE HEADER ===
-    const tableHead = tableElement.createTHead();
-    
-    // First: group-label row showing ACTION and GOTO sections
-    const groupLabelRow = tableHead.insertRow();
-    groupLabelRow.insertCell();  // Empty cell under State column
-    
-    // ACTION group header
-    const actionGroupHeaderCell = document.createElement('th');
-    actionGroupHeaderCell.colSpan = actionTableColumns.length;
-    actionGroupHeaderCell.textContent = 'ACTION';
-    groupLabelRow.appendChild(actionGroupHeaderCell);
-    
-    // GOTO group header
-    const gotoGroupHeaderCell = document.createElement('th');
-    gotoGroupHeaderCell.colSpan = gotoTableColumns.length;
-    gotoGroupHeaderCell.textContent = 'GOTO';
-    gotoGroupHeaderCell.className = 'nt-header';
-    groupLabelRow.appendChild(gotoGroupHeaderCell);
+    const thead = tbl.createTHead();
 
-    // Second: column headers row (individual symbols)
-    const columnHeaderRow = tableHead.insertRow();
-    const stateHeaderCell = document.createElement('th');
-    stateHeaderCell.textContent = 'State';
-    columnHeaderRow.appendChild(stateHeaderCell);
-    
-    // Action column headers (terminals)
-    for (const terminalCol of actionTableColumns) {
-      const headerCell = document.createElement('th');
-      headerCell.textContent = terminalCol;
-      columnHeaderRow.appendChild(headerCell);
+    // Group header row
+    const grpRow = thead.insertRow();
+    grpRow.insertCell();
+    const actionGH = document.createElement('th');
+    actionGH.colSpan   = actionCols.length;
+    actionGH.textContent = 'ACTION';
+    grpRow.appendChild(actionGH);
+    const gotoGH = document.createElement('th');
+    gotoGH.colSpan   = gotoCols.length;
+    gotoGH.textContent = 'GOTO';
+    gotoGH.className  = 'nt-header';
+    grpRow.appendChild(gotoGH);
+
+    // Symbol header row
+    const symRow = thead.insertRow();
+    const stateH = document.createElement('th');
+    stateH.textContent = 'State';
+    symRow.appendChild(stateH);
+    for (const t of actionCols) {
+      const th = document.createElement('th'); th.textContent = t; symRow.appendChild(th);
     }
-    
-    // Goto column headers (non-terminals)
-    for (const ntCol of gotoTableColumns) {
-      const headerCell = document.createElement('th');
-      headerCell.textContent = ntCol;
-      headerCell.className = 'nt-header';
-      columnHeaderRow.appendChild(headerCell);
+    for (const nt of gotoCols) {
+      const th = document.createElement('th'); th.textContent = nt; th.className = 'nt-header'; symRow.appendChild(th);
     }
 
-    // === CREATE TABLE BODY ===
-    const tableBody = tableElement.createTBody();
-    
-    // One row per DFA state
-    for (let stateIndex = 0; stateIndex < numberOfStates; stateIndex++) {
-      const stateRow = tableBody.insertRow();
-      
-      // State number label
-      const stateNumberCell = stateRow.insertCell();
-      stateNumberCell.className = 'row-label';
-      stateNumberCell.textContent = stateIndex;
+    const tbody = tbl.createTBody();
+    for (let i = 0; i < nStates; i++) {
+      const row = tbody.insertRow();
+      const lbl = row.insertCell(); lbl.className = 'row-label'; lbl.textContent = i;
 
-      // ACTION table cells for this state
-      for (const terminalSymbol of actionTableColumns) {
-        const actionCell = stateRow.insertCell();
-        const actionEntry = actionTable[stateIndex][terminalSymbol] || '';
-        
-        // Format action entry
-        const actionDisplayText = Array.isArray(actionEntry) 
-          ? actionEntry.join('/') 
-          : actionEntry;
-        actionCell.textContent = actionDisplayText;
-        
-        // Color-code actions: shift/reduce/accept
-        if (actionEntry === 'acc') {
-          actionCell.className = 'accept-cell';
-        } else if (typeof actionEntry === 'string' && actionEntry.startsWith('s')) {
-          // Shift action (s + state number)
-          actionCell.className = 'shift-cell';
-        } else if (typeof actionEntry === 'string' && actionEntry.startsWith('r')) {
-          // Reduce action (r + production number)
-          actionCell.className = 'reduce-cell';
-        } else if (Array.isArray(actionEntry)) {
-          // Multiple actions = conflict (should not happen in ideal parsers)
-          actionCell.className = 'conflict';
-        }
+      for (const t of actionCols) {
+        const cell  = row.insertCell();
+        const entry = actionTable[i][t] || '';
+        const text  = Array.isArray(entry) ? entry.join('/') : entry;
+        cell.textContent = text;
+        if (entry === 'acc')                            cell.className = 'accept-cell';
+        else if (typeof entry === 'string' && entry.startsWith('s')) cell.className = 'shift-cell';
+        else if (typeof entry === 'string' && entry.startsWith('r')) cell.className = 'reduce-cell';
+        else if (Array.isArray(entry))                  cell.className = 'conflict';
       }
-      
-      // GOTO table cells for this state
-      for (const ntSymbol of gotoTableColumns) {
-        const gotoCell = stateRow.insertCell();
-        gotoCell.className = 'goto-cell';
-        
-        // GOTO table contains state numbers or empty
-        const nextState = gotoTable[stateIndex][ntSymbol];
-        gotoCell.textContent = nextState !== undefined ? nextState : '';
+
+      for (const nt of gotoCols) {
+        const cell  = row.insertCell();
+        cell.className = 'goto-cell';
+        const next  = gotoTable[i][nt];
+        cell.textContent = next !== undefined ? next : '';
       }
     }
 
-    containerElement.appendChild(tableElement);
+    container.appendChild(tbl);
   }
 
-  /* ── DFA ────────────────────────────────────────────────── */
+  // ── DFA ─────────────────────────────────────────────────────────────────────
   function renderDFA(result, containerId) {
+    const container = document.getElementById(containerId);
+
     if (result.type === 'll1') {
-      document.getElementById(containerId).innerHTML =
-        '<div class="empty-state"><div class="empty-icon">◎</div><div class="empty-text">DFA not applicable for LL(1)</div></div>';
+      container.innerHTML =
+        '<div class="empty-state"><div class="empty-icon">◎</div>' +
+        '<div class="empty-text">DFA not applicable for LL(1)</div></div>';
       return;
     }
 
@@ -309,158 +202,101 @@ const Visualizer = (() => {
     const { states, transitions } = dfa;
     const productions = augGrammar.productions;
 
-    const container = document.getElementById(containerId);
     container.innerHTML = '';
 
-    // Create wrapper for side-by-side layout
+    // ── wrapper ──────────────────────────────────────────────────────────────
     const wrapper = document.createElement('div');
-    wrapper.style.display = 'flex';
-    wrapper.style.gap = '30px';
-    wrapper.style.alignItems = 'flex-start';
-    wrapper.style.padding = '20px';
-    wrapper.style.height = container.clientHeight || '500px';
+    wrapper.style.cssText = 'display:flex;gap:24px;align-items:flex-start;padding:16px;min-height:500px;';
 
-    // ========== LEFT PANEL: STATE ITEMSET TABLE ==========
+    // ── LEFT: state itemset panel ────────────────────────────────────────────
     const leftPanel = document.createElement('div');
-    leftPanel.style.minWidth = '350px';
-    leftPanel.style.flexShrink = 0;
-    leftPanel.style.overflowY = 'auto';
-    leftPanel.style.maxHeight = 'calc(100% - 40px)';
-    leftPanel.style.paddingRight = '10px';
+    leftPanel.style.cssText =
+      'min-width:300px;max-width:320px;overflow-y:auto;max-height:600px;padding-right:8px;';
 
-    const tableTitle = document.createElement('div');
-    tableTitle.textContent = 'State Itemsets';
-    tableTitle.style.fontSize = '14px';
-    tableTitle.style.fontWeight = '600';
-    tableTitle.style.marginBottom = '12px';
-    tableTitle.style.color = '#7c6dfa';
-    tableTitle.style.position = 'sticky';
-    tableTitle.style.top = '0';
-    tableTitle.style.backgroundColor = '#0d0f13';
-    tableTitle.style.paddingBottom = '8px';
-    leftPanel.appendChild(tableTitle);
+    const leftTitle = document.createElement('div');
+    leftTitle.textContent = 'State Itemsets';
+    leftTitle.style.cssText =
+      'font-size:13px;font-weight:600;margin-bottom:10px;color:var(--accent);' +
+      'position:sticky;top:0;background:var(--bg-app);padding-bottom:6px;';
+    leftPanel.appendChild(leftTitle);
 
-    const stateList = document.createElement('div');
-    stateList.style.display = 'flex';
-    stateList.style.flexDirection = 'column';
-    stateList.style.gap = '12px';
+    states.forEach((itemset, idx) => {
+      const box = document.createElement('div');
+      box.style.cssText =
+        `border:${idx === 0 ? '2px solid var(--accent)' : '1px solid var(--border)'};` +
+        'border-radius:6px;padding:10px;background:var(--bg-card);' +
+        'font-family:var(--font-mono);font-size:11px;margin-bottom:10px;';
 
-    states.forEach((itemset, stateIdx) => {
-      const stateBox = document.createElement('div');
-      stateBox.style.border = stateIdx === 0 ? '2px solid #7c6dfa' : '1px solid #2a2d3e';
-      stateBox.style.borderRadius = '6px';
-      stateBox.style.padding = '10px';
-      stateBox.style.backgroundColor = '#1c1f29';
-      stateBox.style.fontFamily = 'JetBrains Mono, monospace';
-      stateBox.style.fontSize = '11px';
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'font-weight:600;color:var(--accent);margin-bottom:6px;';
+      lbl.textContent   = `State ${idx}`;
+      box.appendChild(lbl);
 
-      const stateLabel = document.createElement('div');
-      stateLabel.style.fontWeight = '600';
-      stateLabel.style.color = '#7c6dfa';
-      stateLabel.style.marginBottom = '8px';
-      stateLabel.textContent = `State ${stateIdx}`;
-      stateBox.appendChild(stateLabel);
-
-      itemset.forEach(item => {
+      for (const item of itemset) {
         const prod = productions[item.prodIdx];
-        const rhs = [...prod.rhs];
+        const rhs  = [...prod.rhs];
         rhs.splice(item.dot, 0, '•');
-        const itemStr = `${prod.lhs} → ${rhs.join(' ')}`;
 
-        const itemLine = document.createElement('div');
-        itemLine.style.color = '#8b8fa8';
-        itemLine.style.marginBottom = '4px';
-        itemLine.textContent = itemStr;
-        stateBox.appendChild(itemLine);
-      });
+        // Show lookahead for LR(1)/LALR(1) items
+        const laStr = item.lookahead
+          ? ' [' + [...item.lookahead].sort().join(',') + ']'
+          : '';
 
-      stateList.appendChild(stateBox);
+        const line = document.createElement('div');
+        line.style.cssText = 'color:var(--text-secondary);margin-bottom:3px;';
+        line.textContent   = `${prod.lhs} → ${rhs.join(' ')}${laStr}`;
+        box.appendChild(line);
+      }
+
+      leftPanel.appendChild(box);
     });
 
-    leftPanel.appendChild(stateList);
     wrapper.appendChild(leftPanel);
 
-    // ========== RIGHT PANEL: CIRCULAR GRAPH ==========
+    // ── RIGHT: D3 graph ──────────────────────────────────────────────────────
     const rightPanel = document.createElement('div');
-    rightPanel.style.flex = '1';
-    rightPanel.style.minWidth = 'max(500px, 50vw)';
+    rightPanel.style.cssText = 'flex:1;min-width:0;';
 
-    const graphTitle = document.createElement('div');
-    graphTitle.textContent = 'State Transitions';
-    graphTitle.style.fontSize = '14px';
-    graphTitle.style.fontWeight = '600';
-    graphTitle.style.marginBottom = '12px';
-    graphTitle.style.color = '#7c6dfa';
-    rightPanel.appendChild(graphTitle);
+    const rightTitle = document.createElement('div');
+    rightTitle.textContent = 'State Transitions';
+    rightTitle.style.cssText =
+      'font-size:13px;font-weight:600;margin-bottom:10px;color:var(--accent);';
+    rightPanel.appendChild(rightTitle);
 
-    // Detect theme for color adjustments
-    const isDarkTheme = !document.documentElement.getAttribute('data-theme') || 
-                        document.documentElement.getAttribute('data-theme') === 'dark';
-    const colors = {
-      accent: isDarkTheme ? '#7c6dfa' : '#4f46e5',
-      accent2: isDarkTheme ? '#3dd6c8' : '#0891b2',
-      edge: isDarkTheme ? '#7c6dfa' : '#4f46e5',
-      edgeLabel: isDarkTheme ? '#3dd6c8' : '#0891b2'
-    };
+    // Fixed design width so SVG renders correctly even when tab is hidden.
+    const W  = 860;
+    const NR = nodeRadius = 24;
 
-    const W = rightPanel.clientWidth || 600;
-    const H = Math.max(400, Math.ceil(states.length / 4) * 150);
-    const centerX = W / 2, centerY = H / 2;
-    const radius = Math.min(W, H) / 3;
-    const nodeRadius = 24;
+    // Determine rows/cols for a grid layout (more stable than pure circle for large grammars)
+    const n    = states.length;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(n * 1.5)));
+    const rows = Math.ceil(n / cols);
+    const H    = Math.max(400, rows * 180 + 80);
 
-    const svg = d3.select(rightPanel).append('svg')
-      .attr('width', W)
-      .attr('height', H)
-      .style('display', 'block');
-
-    // Arrow marker for graph
-    svg.append('defs').append('marker')
-      .attr('id', 'dfa-circle-arrow')
-      .attr('viewBox', '0 0 10 10').attr('refX', 8).attr('refY', 5)
-      .attr('markerWidth', 6).attr('markerHeight', 6).attr('orient', 'auto-start-reverse')
-      .append('path').attr('d', 'M2 1L8 5L2 9').attr('fill', 'none')
-      .attr('stroke', colors.accent).attr('stroke-width', 1.5)
-      .attr('stroke-linecap', 'round').attr('stroke-linejoin', 'round');
-
-    // Calculate circular positions
-    const pos = {};
-    states.forEach((_, i) => {
-      const angle = (i / states.length) * 2 * Math.PI - Math.PI / 2;
-      pos[i] = {
-        x: centerX + radius * Math.cos(angle),
-        y: centerY + radius * Math.sin(angle),
+    // Compute initial positions on a grid
+    const basePos = states.map((_, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      return {
+        x: 80 + col * ((W - 120) / Math.max(cols - 1, 1)),
+        y: 60 + row * 160
       };
     });
 
-    // Simple bright rainbow colors
-    const rainbowColors = [
-      '#2563EB', // Blue
-      '#60A5FA', // Light Blue
-      '#F97316', // Orange
-      '#FCD34D', // Yellow
-      '#10B981', // Green
-      '#34D399', // Light Green
-      '#EF4444', // Red
-      '#FB7185', // Pink
-      '#A78BFA', // Purple
-      '#C4B5FD'  // Light Purple
+    const isDark = !document.documentElement.getAttribute('data-theme') ||
+                   document.documentElement.getAttribute('data-theme') === 'dark';
+
+    const colorAccent    = isDark ? '#7c6dfa' : '#4f46e5';
+    const colorEdge      = isDark ? '#7c6dfa' : '#4f46e5';
+    const colorEdgeLabel = isDark ? '#3dd6c8' : '#0891b2';
+    const nodeColors     = [
+      '#2563EB','#60A5FA','#F97316','#FCD34D',
+      '#10B981','#34D399','#EF4444','#FB7185',
+      '#A78BFA','#C4B5FD'
     ];
-    const getStateColor = (idx) => rainbowColors[idx % rainbowColors.length];
+    const getColor = i => nodeColors[i % nodeColors.length];
 
-    // SVG group for transitions (drawn first)
-    const transitionGroup = svg.append('g');
-    const nodeCircles = svg.append('g');
-    const nodeLabels = svg.append('g');
-
-    // Track positions for updates during drag
-    const nodeData = states.map((_, i) => ({
-      id: i,
-      x: pos[i].x,
-      y: pos[i].y
-    }));
-
-    // Build transition map
+    // --- build merged transition map ---
     const tmap = {};
     for (const t of transitions) {
       const key = `${t.from}-${t.to}`;
@@ -468,185 +304,179 @@ const Visualizer = (() => {
       tmap[key].push(t.symbol);
     }
 
-    // Function to render all edges
-    const renderEdges = () => {
-      transitionGroup.selectAll('*').remove();
+    // Mutable node positions (updated during drag)
+    const pos = states.map((_, i) => ({ x: basePos[i].x, y: basePos[i].y, id: i }));
+
+    const svg = d3.select(rightPanel).append('svg')
+      .attr('width', '100%')
+      .attr('viewBox', `0 0 ${W} ${H}`)
+      .attr('preserveAspectRatio', 'xMidYMid meet')
+      .style('display', 'block');
+
+    // Arrow marker
+    svg.append('defs').append('marker')
+      .attr('id', 'dfa-arrow')
+      .attr('viewBox', '0 0 10 10').attr('refX', 8).attr('refY', 5)
+      .attr('markerWidth', 6).attr('markerHeight', 6).attr('orient', 'auto-start-reverse')
+      .append('path').attr('d', 'M2 1L8 5L2 9')
+      .attr('fill', 'none').attr('stroke', colorEdge)
+      .attr('stroke-width', 1.5)
+      .attr('stroke-linecap', 'round').attr('stroke-linejoin', 'round');
+
+    const edgeGroup  = svg.append('g');
+    const nodeGroup  = svg.append('g');
+    const labelGroup = svg.append('g');
+
+    // ── helper: compute edge endpoints offset to circle perimeter ──
+    function edgeEndpoints(p1, p2) {
+      const dx   = p2.x - p1.x;
+      const dy   = p2.y - p1.y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      return {
+        x1: p1.x + (dx / dist) * NR,
+        y1: p1.y + (dy / dist) * NR,
+        x2: p2.x - (dx / dist) * (NR + 4), // +4 so arrowhead clears the circle
+        y2: p2.y - (dy / dist) * (NR + 4)
+      };
+    }
+
+    function renderEdges() {
+      edgeGroup.selectAll('*').remove();
 
       for (const [key, syms] of Object.entries(tmap)) {
         const [from, to] = key.split('-').map(Number);
-        const p1 = nodeData[from];
-        const p2 = nodeData[to];
+        const p1 = pos[from];
+        const p2 = pos[to];
+        const label = syms.join(', ');
 
         if (from === to) {
-          // Self-loop - drawn around the blob's perimeter
-          const bulgeDistance = 90;
-          const startAngle = Math.PI * 0.25; // upper right of blob
-          const endAngle = Math.PI * 0.75; // upper left of blob
-
-          const x1 = p1.x + nodeRadius * Math.cos(startAngle);
-          const y1 = p1.y + nodeRadius * Math.sin(startAngle);
-          const x2 = p1.x + nodeRadius * Math.cos(endAngle);
-          const y2 = p1.y + nodeRadius * Math.sin(endAngle);
-
-          const bulgeX = p1.x;
-          const bulgeY = p1.y - bulgeDistance;
-
-          // Draw smooth quadratic bezier loop around node
-          transitionGroup.append('path')
-            .attr('d', `M${x1},${y1} Q${bulgeX},${bulgeY} ${x2},${y2}`)
+          // Self-loop: draw a small arc above the node
+          const loopR = 28;
+          const lx    = p1.x;
+          const ly    = p1.y - NR;
+          // Control point well above the node
+          edgeGroup.append('path')
+            .attr('d',
+              `M${p1.x - NR * 0.6},${p1.y - NR * 0.8} ` +
+              `C${p1.x - loopR * 1.4},${p1.y - NR - loopR * 2} ` +
+              ` ${p1.x + loopR * 1.4},${p1.y - NR - loopR * 2} ` +
+              ` ${p1.x + NR * 0.6},${p1.y - NR * 0.8}`)
             .attr('fill', 'none')
-            .attr('stroke', colors.edge)
-            .attr('stroke-width', 3)
-            .attr('marker-end', 'url(#dfa-circle-arrow)');
+            .attr('stroke', colorEdge)
+            .attr('stroke-width', 2)
+            .attr('marker-end', 'url(#dfa-arrow)');
 
-          transitionGroup.append('text')
-            .attr('x', bulgeX)
-            .attr('y', bulgeY - 15)
+          edgeGroup.append('text')
+            .attr('x', lx)
+            .attr('y', p1.y - NR - loopR * 2 - 6)
             .attr('text-anchor', 'middle')
-            .attr('dominant-baseline', 'middle')
-            .attr('fill', colors.edgeLabel)
+            .attr('fill', colorEdgeLabel)
             .attr('font-size', 11)
             .attr('font-weight', '600')
             .attr('font-family', 'JetBrains Mono, monospace')
-            .text(syms.join(', '));
+            .text(label);
         } else {
-          // Regular edge with curve
-          const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
-          const dx = p2.x - p1.x, dy = p2.y - p1.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          const perpX = -dy / dist * 30, perpY = dx / dist * 30;
+          const { x1, y1, x2, y2 } = edgeEndpoints(p1, p2);
+          const mx = (x1 + x2) / 2;
+          const my = (y1 + y2) / 2;
+          const dx = x2 - x1; const dy = y2 - y1;
+          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+          // Perpendicular offset for curve
+          const perp = 28;
+          const cpx  = mx - (dy / dist) * perp;
+          const cpy  = my + (dx / dist) * perp;
 
-          transitionGroup.append('path')
-            .attr('d', `M${p1.x},${p1.y} Q${mx + perpX},${my + perpY} ${p2.x},${p2.y}`)
+          edgeGroup.append('path')
+            .attr('d', `M${x1},${y1} Q${cpx},${cpy} ${x2},${y2}`)
             .attr('fill', 'none')
-            .attr('stroke', colors.edge)
-            .attr('stroke-width', 2)
-            .attr('marker-end', 'url(#dfa-circle-arrow)');
+            .attr('stroke', colorEdge)
+            .attr('stroke-width', 1.8)
+            .attr('marker-end', 'url(#dfa-arrow)');
 
-          transitionGroup.append('text')
-            .attr('x', mx + perpX)
-            .attr('y', my + perpY - 8)
+          // Label at midpoint of the quadratic bezier (t=0.5)
+          const lx = 0.25 * x1 + 0.5 * cpx + 0.25 * x2;
+          const ly = 0.25 * y1 + 0.5 * cpy + 0.25 * y2;
+
+          edgeGroup.append('text')
+            .attr('x', lx)
+            .attr('y', ly - 6)
             .attr('text-anchor', 'middle')
-            .attr('fill', colors.edgeLabel)
+            .attr('fill', colorEdgeLabel)
             .attr('font-size', 10)
             .attr('font-weight', '600')
             .attr('font-family', 'JetBrains Mono, monospace')
-            .text(syms.join(', '));
+            .text(label);
         }
       }
-    };
+    }
 
-    // Function to render all nodes
-    const renderNodes = () => {
-      nodeCircles.selectAll('circle').remove();
-      nodeLabels.selectAll('text').remove();
+    function renderNodes() {
+      nodeGroup.selectAll('*').remove();
+      labelGroup.selectAll('*').remove();
 
-      nodeCircles.selectAll('circle')
-        .data(nodeData)
-        .enter()
+      // Drag behaviour
+      const drag = d3.drag()
+        .on('drag', (event, d) => {
+          d.x = event.x;
+          d.y = event.y;
+          nodeGroup.selectAll('circle').attr('cx', nd => nd.x).attr('cy', nd => nd.y);
+          labelGroup.selectAll('text').attr('x', nd => nd.x).attr('y', nd => nd.y);
+          renderEdges();
+        })
+        .on('end', (_, d) => {
+          const ox = basePos[d.id].x;
+          const oy = basePos[d.id].y;
+          nodeGroup.selectAll('circle').filter(nd => nd.id === d.id)
+            .transition().duration(400).ease(d3.easeCubicOut)
+            .attr('cx', ox).attr('cy', oy)
+            .on('end', () => { d.x = ox; d.y = oy; });
+          labelGroup.selectAll('text').filter(nd => nd.id === d.id)
+            .transition().duration(400).ease(d3.easeCubicOut)
+            .attr('x', ox).attr('y', oy);
+          // Re-render edges smoothly
+          setTimeout(renderEdges, 410);
+        });
+
+      nodeGroup.selectAll('circle')
+        .data(pos).enter()
         .append('circle')
-        .attr('cx', d => d.x)
-        .attr('cy', d => d.y)
-        .attr('r', nodeRadius)
-        .attr('fill', d => getStateColor(d.id))
-        .attr('stroke', '#ffffff')
-        .attr('stroke-width', 2)
+        .attr('cx', d => d.x).attr('cy', d => d.y)
+        .attr('r', NR)
+        .attr('fill', d => getColor(d.id))
+        .attr('stroke', '#ffffff').attr('stroke-width', 2)
         .style('cursor', 'grab')
-        .style('filter', isDarkTheme ? 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.3))' : 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.2))')
         .call(drag);
 
-      nodeLabels.selectAll('text')
-        .data(nodeData)
-        .enter()
+      labelGroup.selectAll('text')
+        .data(pos).enter()
         .append('text')
-        .attr('x', d => d.x)
-        .attr('y', d => d.y)
-        .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle')
+        .attr('x', d => d.x).attr('y', d => d.y)
+        .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
         .attr('fill', '#ffffff')
-        .attr('font-size', 14)
-        .attr('font-weight', '600')
+        .attr('font-size', 14).attr('font-weight', '600')
         .attr('font-family', 'Syne, sans-serif')
         .attr('pointer-events', 'none')
         .text(d => d.id);
-    };
+    }
 
-    // Drag behavior with snap-back on release
-    const drag = d3.drag()
-      .on('drag', (event, d) => {
-        d.x = event.x;
-        d.y = event.y;
-        nodeCircles.selectAll('circle')
-          .attr('cx', node => node.x)
-          .attr('cy', node => node.y);
-        nodeLabels.selectAll('text')
-          .attr('x', node => node.x)
-          .attr('y', node => node.y);
-        renderEdges();
-      })
-      .on('end', (event, d) => {
-        // Snap back to original position with smooth transition
-        const originalX = pos[d.id].x;
-        const originalY = pos[d.id].y;
-
-        nodeCircles.selectAll('circle')
-          .filter(node => node.id === d.id)
-          .transition()
-          .duration(400)
-          .ease(d3.easeCubicOut)
-          .attr('cx', originalX)
-          .attr('cy', originalY)
-          .on('end', () => {
-            d.x = originalX;
-            d.y = originalY;
-          });
-
-        nodeLabels.selectAll('text')
-          .filter(node => node.id === d.id)
-          .transition()
-          .duration(400)
-          .ease(d3.easeCubicOut)
-          .attr('x', originalX)
-          .attr('y', originalY);
-
-        // Animate edges back smoothly
-        d3.select(svg.node()).transition()
-          .duration(400)
-          .ease(d3.easeCubicOut)
-          .on('end', renderEdges)
-          .tween('edges', () => {
-            return (t) => {
-              const currentX = d.x + (originalX - d.x) * t;
-              const currentY = d.y + (originalY - d.y) * t;
-              
-              // Update temp node position for edge renders
-              const tempX = d.x, tempY = d.y;
-              d.x = currentX;
-              d.y = currentY;
-              renderEdges();
-              d.x = tempX;
-              d.y = tempY;
-            };
-          });
-      });
-
-    // Initial render
     renderEdges();
     renderNodes();
 
-    rightPanel.appendChild(svg.node());
     wrapper.appendChild(rightPanel);
-
     container.appendChild(wrapper);
   }
 
-  /* ── PARSE TREE (LL1) ───────────────────────────────────── */
+  var nodeRadius = 24; // shared between renderDFA closures
+
+  // ── PARSE TREE ──────────────────────────────────────────────────────────────
   function renderParseTree(grammar, result, containerId) {
-    const container = document.getElementById(containerId);
-    container.innerHTML = '<div class="empty-state"><div class="empty-icon">⋮</div><div class="empty-text">Parse tree coming in next update — check Step Trace for derivation</div></div>';
+    const el = document.getElementById(containerId);
+    el.innerHTML =
+      '<div class="empty-state"><div class="empty-icon">⋮</div>' +
+      '<div class="empty-text">Parse tree coming in next update — check Step Trace for derivation</div></div>';
   }
 
-  /* ── STEP TRACE ─────────────────────────────────────────── */
+  // ── STEP TRACE ───────────────────────────────────────────────────────────────
   function renderStepTrace(steps, containerId) {
     const el = document.getElementById(containerId);
     el.className = 'steps-table-wrap';
@@ -657,11 +487,9 @@ const Visualizer = (() => {
     tbl.id = 'steps-inner-table';
 
     const thead = tbl.createTHead();
-    const hr = thead.insertRow();
+    const hr    = thead.insertRow();
     ['#', 'Stack', 'Input', 'Action', 'Production'].forEach(h => {
-      const th = document.createElement('th');
-      th.textContent = h;
-      hr.appendChild(th);
+      const th = document.createElement('th'); th.textContent = h; hr.appendChild(th);
     });
 
     const tbody = tbl.createTBody();
@@ -672,9 +500,9 @@ const Visualizer = (() => {
         const cell = row.insertCell();
         cell.textContent = val;
         if (ci === 3) {
-          if (s.action === 'accept') cell.className = 'step-action-accept';
-          else if (s.action === 'error')  cell.className = 'step-action-error';
-          else if (s.action === 'shift')  cell.className = 'step-action-shift';
+          if (s.action === 'accept')                          cell.className = 'step-action-accept';
+          else if (s.action === 'error')                      cell.className = 'step-action-error';
+          else if (s.action === 'shift')                      cell.className = 'step-action-shift';
           else if (s.action === 'reduce' || s.action === 'predict') cell.className = 'step-action-reduce';
         }
       });
@@ -684,24 +512,20 @@ const Visualizer = (() => {
   }
 
   function highlightStep(idx) {
-    const allRows = document.querySelectorAll('#steps-inner-table tbody tr');
-    allRows.forEach(row => {
-      row.classList.remove('active-row');
-    });
-    
-    if (allRows[idx]) {
-      allRows[idx].classList.add('active-row');
-      allRows[idx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const rows = document.querySelectorAll('#steps-inner-table tbody tr');
+    rows.forEach(r => r.classList.remove('active-row'));
+    if (rows[idx]) {
+      rows[idx].classList.add('active-row');
+      rows[idx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
   }
 
-  // ===== PUBLIC API =====
-  return { 
-    renderFirstFollow, 
-    renderParsingTable, 
-    renderDFA, 
-    renderParseTree, 
-    renderStepTrace, 
-    highlightStep 
+  return {
+    renderFirstFollow,
+    renderParsingTable,
+    renderDFA,
+    renderParseTree,
+    renderStepTrace,
+    highlightStep
   };
 })();
